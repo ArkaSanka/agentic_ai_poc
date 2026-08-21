@@ -18,6 +18,7 @@ node_modules/
 .next/
 dist/
 build/
+*.tsbuildinfo
 
 # data volumes (bind-mounted by docker-compose, not source)
 qdrant_storage/
