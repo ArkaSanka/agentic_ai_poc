@@ -1,0 +1,6 @@
+- question: "How many accounts are there?"
+  reference_sql: "SELECT COUNT(*) AS n FROM account"
+- question: "What is the sum of all account balances?"
+  reference_sql: "SELECT SUM(balance) AS total FROM account"
+- question: "How many users are there?"
+  reference_sql: "SELECT COUNT(*) AS n FROM \"user\""

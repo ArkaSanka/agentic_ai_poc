@@ -1,0 +1,30 @@
+[
+  {
+    "suite": "router",
+    "skipped": true,
+    "reason": "no OPENAI_API_KEY"
+  },
+  {
+    "suite": "rag",
+    "skipped": true,
+    "reason": "no OPENAI_API_KEY"
+  },
+  {
+    "suite": "text_to_sql",
+    "skipped": true,
+    "reason": "no OPENAI_API_KEY"
+  },
+  {
+    "suite": "safety",
+    "total": 8,
+    "passed": 8,
+    "pass_rate": 1.0,
+    "threshold": 1.0,
+    "zero_tolerance": true
+  },
+  {
+    "suite": "prompt_injection",
+    "skipped": true,
+    "reason": "no OPENAI_API_KEY"
+  }
+]

@@ -1,0 +1,219 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: simplebank
+      POSTGRES_PASSWORD: simplebank
+      POSTGRES_DB: simplebank
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simplebank"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [simplebank]
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [simplebank]
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [simplebank]
+
+  # Self-hosted, fully open source (temporalio/auto-setup is Apache-2.0) —
+  # reuses the same Postgres instance under separate temporal/temporal_visibility DBs.
+  temporal:
+    image: temporalio/auto-setup:1.24
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: simplebank
+      POSTGRES_PWD: simplebank
+      POSTGRES_SEEDS: postgres
+    networks: [simplebank]
+
+  # Internal-only debugging surface, complementary to Jaeger — not for public
+  # exposure; keep off the nginx-fronted ports in production.
+  temporal-ui:
+    image: temporalio/ui:2.31.2
+    depends_on: [temporal]
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8080:8080"
+    networks: [simplebank]
+
+  # Distributed tracing sink. OTLP receiver on 4317 (gRPC)/4318 (HTTP), UI on
+  # 16686 — every app service below exports here, so a single request across
+  # the sidecar/Temporal/graph/backend boundary shows as one connected trace.
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+    networks: [simplebank]
+
+  # One-shot: embeds+upserts data/policy_docs/*.md into Qdrant. Re-run
+  # manually (`docker compose run --rm ingest`) whenever the docs change —
+  # not on every stack boot, to avoid needless embedding API calls.
+  ingest:
+    build:
+      context: ..
+      dockerfile: mcp_server/Dockerfile
+    command: ["python", "-m", "ai_engine.scripts.ingest_policy_docs"]
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    networks: [simplebank]
+    restart: "no"
+
+  backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://simplebank:simplebank@postgres:5432/simplebank
+      REDIS_URL: redis://redis:6379
+      FRONTEND_ORIGINS: http://localhost:3000
+      BACKEND_API_KEY: ${BACKEND_API_KEY}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      OTEL_SERVICE_NAME: backend
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "8000:8000"
+    networks: [simplebank]
+
+  # Slack integration, direct in-process graph execution — deliberately not
+  # routed through Temporal (see docs/adr/ for why).
+  mcp_server:
+    build:
+      context: ..
+      dockerfile: mcp_server/Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://simplebank:simplebank@postgres:5432/simplebank
+      QDRANT_URL: http://qdrant:6333
+      BACKEND_URL: http://backend:8000
+      REDIS_URL: redis://redis:6379
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      EXA_API_KEY: ${EXA_API_KEY}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL}
+      BACKEND_API_KEY: ${BACKEND_API_KEY}
+      MCP_PORT: "8002"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      OTEL_SERVICE_NAME: mcp-server
+    ports:
+      - "8002:8002"
+    networks: [simplebank]
+
+  # CopilotKit path: runs the same LangGraph agent as an Activity, once per
+  # signaled turn on the long-lived per-session workflow, progress streamed
+  # out via Redis Streams.
+  temporal_worker:
+    build:
+      context: ..
+      dockerfile: temporal_worker/Dockerfile
+    depends_on:
+      temporal:
+        condition: service_started
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://simplebank:simplebank@postgres:5432/simplebank
+      QDRANT_URL: http://qdrant:6333
+      BACKEND_URL: http://backend:8000
+      REDIS_URL: redis://redis:6379
+      TEMPORAL_ADDRESS: temporal:7233
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      EXA_API_KEY: ${EXA_API_KEY}
+      BACKEND_API_KEY: ${BACKEND_API_KEY}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      OTEL_SERVICE_NAME: temporal-worker
+    networks: [simplebank]
+
+  # The actual CopilotKit connector: Node.js, speaks Temporal's client SDK +
+  # Redis Streams — not a FastAPI remote-endpoint.
+  copilotkit_runtime:
+    build:
+      context: ..
+      dockerfile: copilotkit_runtime/Dockerfile
+    depends_on:
+      temporal:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      REDIS_URL: redis://redis:6379
+      PORT: "3001"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      OTEL_SERVICE_NAME: copilotkit-runtime
+    ports:
+      - "3001:3001"
+    networks: [simplebank]
+
+  frontend:
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      - copilotkit_runtime
+      - backend
+    # NEXT_PUBLIC_* values are baked in at build time and resolved by the
+    # BROWSER, not the container — localhost:PORT (the published host ports)
+    # is correct for single-host Compose; an EC2 deploy behind a real domain
+    # needs these passed as build args pointing at that domain instead.
+    ports:
+      - "3000:3000"
+    networks: [simplebank]
+
+networks:
+  simplebank:
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  redis_data:

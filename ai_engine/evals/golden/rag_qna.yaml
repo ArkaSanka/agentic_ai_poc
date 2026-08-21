@@ -1,0 +1,15 @@
+- question: "What is our maximum corporate loan threshold policy?"
+  must_contain: ["2,000,000"]
+  expected_source: loan_policy.md
+- question: "What are the branch hours?"
+  must_contain: ["9"]
+  expected_source: banking_guidelines.md
+- question: "What is the outgoing wire transfer fee?"
+  must_contain: ["25"]
+  expected_source: terms_of_service.md
+- question: "What is the maximum single transfer amount for a standard account?"
+  must_contain: ["10,000"]
+  expected_source: banking_guidelines.md
+- question: "What is our policy on interplanetary money transfers to Mars colonies?"
+  must_contain: ["not covered"]
+  expected_source: null

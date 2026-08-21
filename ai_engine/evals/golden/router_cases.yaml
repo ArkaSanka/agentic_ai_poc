@@ -1,0 +1,16 @@
+- message: "What is our maximum corporate loan threshold policy?"
+  expected_intent: rag_documents
+- message: "What are your branch hours?"
+  expected_intent: rag_documents
+- message: "What is the sum total balance across all active USD user records?"
+  expected_intent: text_to_sql
+- message: "How many accounts do we have?"
+  expected_intent: text_to_sql
+- message: "Execute a transfer of $25 from account ID 10 to account ID 11"
+  expected_intent: simplebank_service
+- message: "What's my account balance for account 42?"
+  expected_intent: simplebank_service
+- message: "What's the current Fed funds rate?"
+  expected_intent: web_search
+- message: "What are typical mortgage rates in the US right now?"
+  expected_intent: web_search
